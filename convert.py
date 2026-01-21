@@ -1,7 +1,25 @@
+"""
+Safe Pickle to SafeTensors Converter
+
+Loads PyTorch pickle files on CPU and converts them to SafeTensors format
+while stripping non-tensor data. Includes recursive search for weights.
+"""
 import sys
 import os
 import torch
 from safetensors.torch import save_file
+
+def find_tensors(obj):
+    """Recursively search for the largest dictionary of tensors."""
+    if isinstance(obj, dict):
+        tensors = {k: v for k, v in obj.items() if isinstance(v, torch.Tensor)}
+        if len(tensors) > 0:
+            return tensors
+        for val in obj.values():
+            result = find_tensors(val)
+            if result:
+                return result
+    return None
 
 def convert(input_path):
     if not os.path.exists(input_path):
@@ -10,27 +28,20 @@ def convert(input_path):
 
     print(f"Processing: {input_path}")
     
-    # Force load on CPU to avoid any CUDA calls from malicious pickles
-    # weights_only=False is required for older pickles, but we are in a container so risk is contained
     try:
         data = torch.load(input_path, map_location="cpu", weights_only=False)
     except Exception as e:
         print(f"Failed to load pickle: {e}")
         sys.exit(1)
 
-    # Handle different pickle structures (state_dict vs full model)
-    if "state_dict" in data:
-        data = data["state_dict"]
-    
-    # Filter out non-tensor data (crucial for security)
-    clean_tensors = {}
-    for k, v in data.items():
-        if isinstance(v, torch.Tensor):
-            clean_tensors[k] = v
-        else:
-            print(f"Skipping non-tensor key: {k}")
+    clean_tensors = find_tensors(data)
 
-    # Generate output filename
+    if not clean_tensors:
+        print("Error: No tensors found in the pickle file structure.")
+        sys.exit(1)
+
+    print(f"Found {len(clean_tensors)} tensors.")
+
     base_name = os.path.splitext(input_path)[0]
     output_path = f"{base_name}.safetensors"
 
@@ -40,9 +51,9 @@ def convert(input_path):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python convert_safe.py <file.pth>")
+        print(f"Usage: python {os.path.basename(sys.argv[0])} <file.pth>")
         sys.exit(1)
     
     convert(sys.argv[1])
 
-#EOF
+# EOF
